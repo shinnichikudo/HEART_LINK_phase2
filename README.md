@@ -90,6 +90,7 @@ Các API nghiệp vụ cần header `Authorization: Bearer <access_token>`, ngo�
 | `GET /api/v1/recommendations?limit=20` | Lấy hồ sơ chưa quẹt |
 | `POST /api/v1/swipes` | Gửi `{ "target_id": 2, "action": "like" }` hoặc `pass` |
 | `GET /api/v1/matches?limit=20&offset=0` | Xem các match đang hoạt động |
+| `GET /api/v1/matches/cursor?limit=20` | Xem match theo cursor, gửi tiếp `cursor=next_cursor` để lấy trang sau |
 | `DELETE /api/v1/matches/{id}` | Hủy match |
 | `POST /api/v1/matches/{matchId}/messages` | Gửi `{ "content": "Chào bạn!" }` |
 | `GET /api/v1/matches/{matchId}/messages?limit=20` | Đọc tin; gửi tiếp `before=next_before` để lấy tin cũ |
@@ -119,7 +120,9 @@ Content-Type: application/json
 - Key gồm 1–128 ký tự ASCII hiển thị, không có khoảng trắng. Có thể dùng trường body `idempotency_key` thay header; nếu gửi cả hai thì giá trị phải giống nhau. Key không hợp lệ hoặc hai nguồn khác nhau trả `400 VALIDATION_ERROR`. Các tài khoản khác nhau được dùng cùng giá trị key.
 - Không gửi key: giữ hành vi Phase 1, quẹt lại trả `409 ALREADY_SWIPED`. Cơ chế replay không còn được bật bằng cờ `heartlink.swipe.idempotent-replay`.
 
-Access token mặc định sống 1 giờ, refresh token sống 7 ngày. Database chỉ lưu hash của refresh token; mỗi lần refresh sẽ thu hồi token cũ. Logout thu hồi refresh token được gửi, còn access token đã phát vẫn dùng được tới lúc hết hạn.
+Client mới có thể gọi `GET /api/v1/matches/cursor?limit=20` để xem danh sách match. Kết quả sắp theo `created_at` rồi `id` giảm dần. Truyền `next_cursor` của trang trước vào `cursor` khi tải tiếp. Giá trị `null` báo hết trang. Chỉ thêm `include_total=true` khi giao diện cần tổng số match đang hoạt động. API `GET /api/v1/matches` vẫn nhận `offset` và trả `total` cho client đang dùng cách phân trang cũ.
+
+Access token mặc định sống 1 giờ, refresh token sống 7 ngày. Database chỉ lưu hash của refresh token. Mỗi lần refresh sẽ thu hồi token cũ. Logout thu hồi refresh token được gửi, còn access token đã phát vẫn dùng được tới lúc hết hạn.
 
 ## 5. Cách build, chạy và thử dự án
 
@@ -152,6 +155,16 @@ App chạy trực tiếp kết nối `localhost:5432`; app trong Docker dùng pr
 
 Lệnh thường dùng: `docker compose logs -f app` để xem log; `docker compose down` để dừng nhưng giữ dữ liệu. Thêm `-v` sẽ xóa cả volume dữ liệu.
 
+Tác vụ dọn refresh token chạy mỗi phút theo UTC. Mỗi lần chạy xóa tối đa 500 token hết hạn và 500 token đã bị thu hồi từ ít nhất 7 ngày trước, mỗi nhóm có transaction riêng. Dòng đang bị khóa sẽ được xét lại ở lần chạy sau. Có thể cấu hình trong `application.properties`:
+
+```properties
+app.refresh-token-cleanup.retention-days=7
+app.refresh-token-cleanup.batch-size=500
+app.refresh-token-cleanup.cron=0 * * * * *
+```
+
+Đặt `app.refresh-token-cleanup.cron=-` để tắt lịch. Khi nâng cấp database hiện có, cấu hình development tạo thêm index cho phân trang và dọn token. Hai index cũ trên `matches` có thể vẫn tồn tại sau `ddl-auto=update` và có thể được gỡ qua migration sau khi xác nhận hai index mới đã được tạo.
+
 ## 6. Vấn đề dễ thấy và hướng Phase 2
 
 **Ở đây, nhóm chú trọng một bài toán cụ thể: Tập trung vào việc khi lượng dữ liệu lớn, các hoạt động đọc ghi vào cơ sở dữ liệu diễn ra nhiều thì có gây ra hiện tượng chậm phản hồi hay không? Vì vậy nhóm đang chọn những công nghệ cụ thể gần gũi nhất, không làm bài toán bị phân rã thành các miền khác nhau, mà tập trung vào một khía cạnh duy nhất: Các thao tác vào cơ sở dữ liệu.**
@@ -164,6 +177,7 @@ Mục 1 bên dưới mô tả hiện trạng Phase 1. Phần khóa theo cặp đ
 
 Mục 5 cũng đã được triển khai theo hợp đồng retry ở phần API: lưu key theo tài khoản, ràng buộc với `target_id`/`action`, và giữ kết quả gốc. Khóa theo cặp xử lý các retry đồng thời cho cùng hồ sơ; unique constraint trên key chặn việc hai request ở hai cặp khác nhau cùng chiếm một key. Các mục trong bảng dưới đây tiếp tục mô tả hạn chế của Phase 1.
 
+Mục 7 đã có API đọc match theo cursor. Truy vấn lấy tối đa `limit + 1` bản ghi từ mỗi phía của cặp rồi gộp theo thứ tự chung. Mục 8 đã có tác vụ dọn `refresh_tokens` theo batch, giới hạn số dòng xóa mỗi lần chạy như cấu hình ở trên.
 
 | Hiện trạng Phase 1 | Hướng cải tiến cần xem xét |
 |---|---|
@@ -173,6 +187,8 @@ Mục 5 cũng đã được triển khai theo hợp đồng retry ở phần API
 | **4. Chat tạo tải thừa khi không có tin mới.** Hiện backend chưa đẩy tin chat mới xuống client. Nếu client gọi lại API định kỳ để cập nhật cuộc trò chuyện, mỗi lần vẫn truy vấn và trả các tin gần nhất dù không ai nhắn thêm. Càng nhiều người mở chat thì càng nhiều request chỉ tải lại dữ liệu cũ. | Cải thiện cách cập nhật tin nhắn để giảm các lần gọi API và đọc database không cần thiết, đồng thời giúp người nhận thấy tin mới sớm hơn. Có thể đẩy tin mới qua kênh SSE hiện có (kết hợp pub/sub nếu chạy nhiều instance), hoặc giữ polling nhưng dùng ETag/304 Not Modified. |
 | **5. Mất phản hồi khiến người dùng không biết lượt thích đã thành công chưa.** Ví dụ B thích A, server đã lưu và tạo match nhưng phản hồi bị mất do mạng. Khi B gửi lại, Phase 1 trả `409 ALREADY_SWIPED` thay vì kết quả trước đó. Dữ liệu không bị tạo trùng nhưng client chưa nhận lại được kết quả thành công. | Cải thiện việc xử lý yêu cầu gửi lại khi mạng chập chờn, để người dùng nhận được kết quả lượt thích đã thực hiện mà không tạo thêm swipe hoặc match trùng, hoặc có thể sử dụng các idempotent endpoint/ idempotent key. |
 | **6. Chưa giới hạn tần suất để hạn chế spam/bot.** Ví dụ một tài khoản dùng bot để quẹt hàng nghìn hồ sơ hoặc gửi tin liên tục, làm tăng tải và ảnh hưởng người dùng khác. Phase 1 có JWT để xác định tài khoản nhưng chưa giới hạn số lần gọi API; bot có token hợp lệ vẫn gửi được request liên tục. | Bổ sung cơ chế hạn chế các thao tác quá dồn dập để giảm spam, bảo vệ tài nguyên hệ thống và tránh ảnh hưởng người dùng khác. Có thể giới hạn theo từng thao tác và từng user (ví dụ token bucket), trả 429 kèm Retry-After, đặt hạn mức swipe, và bổ sung phát hiện bot theo tín hiệu hành vi. |
+| **7. Xem danh sách match ở trang sâu có thể chậm dù mỗi trang chỉ trả ít kết quả.** `GET /api/v1/matches` hiện phân trang bằng `offset` và chạy thêm truy vấn `COUNT` để trả `total` trong mỗi lần gọi. Ví dụ một tài khoản có nhiều match mở trang `offset=10000&limit=20`: database vẫn phải xử lý phần kết quả bị bỏ qua trước khi lấy 20 match tiếp theo, đồng thời đếm lại toàn bộ match đang hoạt động. Index hiện có chưa loại bỏ được bản chất chi phí này của `OFFSET` ([PostgreSQL 16](https://www.postgresql.org/docs/16/queries-limit.html)). | Cân nhắc phân trang bằng cursor theo đúng thứ tự hiện tại `(created_at DESC, id DESC)`, lấy `limit + 1` bản ghi để xác định còn trang tiếp theo, và chỉ tính `total` khi client thực sự cần. Dựa vào execution plan để điều chỉnh các index hiện có theo hai phía `user_a_id`/`user_b_id`, trạng thái và thứ tự phân trang. Khi đổi API, cần mô tả rõ `next_cursor` và cách yêu cầu tổng số. Đo p95, thời gian SQL và số block truy cập theo các mức offset trên cùng dữ liệu; kiểm tra thứ tự ổn định và không lặp match khi có bản ghi mới. |
+| **8. Refresh token hết hạn hoặc đã thu hồi vẫn tích tụ trong database.** Mỗi lần đăng nhập hoặc refresh đều tạo một dòng `refresh_tokens`; refresh và logout chỉ cập nhật `revoked_at`, chưa có tác vụ dọn dữ liệu cũ. Ví dụ người dùng hoạt động lâu ngày tạo nhiều token nhưng chỉ một phần còn dùng được. Các dòng không còn giá trị xác thực vẫn chiếm dung lượng bảng và index; khi tích tụ lớn, chi phí I/O và bảo trì có thể tăng, cần đo để xác định mức ảnh hưởng. | Bổ sung tác vụ định kỳ dọn token đã hết hạn hoặc đã thu hồi sau thời hạn lưu trữ được quy định, xóa theo từng batch nhỏ và commit riêng để hạn chế transaction kéo dài và tải ghi đột biến. Kiểm tra execution plan để chọn index phục vụ điều kiện dọn; theo dõi autovacuum để thu hồi không gian các phiên bản dòng đã xóa ([PostgreSQL 16](https://www.postgresql.org/docs/16/routine-vacuuming.html)). So sánh dung lượng bảng/index, số dòng tồn đọng và p95 của login/refresh khi chạy tải cùng tác vụ dọn. Kiểm tra không xóa token còn hiệu lực và không ảnh hưởng tính dùng một lần của refresh. Phạm vi dọn là `refresh_tokens`; giữ nguyên swipe và idempotency key đang có hợp đồng lưu lâu dài. |
 
 ## 7. Tài liệu và notebook benchmark
 
