@@ -1,6 +1,6 @@
 # Chat idle-load comparison: polling and SSE
 
-This is a code-path estimate for an idle chat, not a live throughput benchmark. It counts repository calls visible in `ChatService` and `ChatController`; it does not claim latency, SQL duration, or server capacity.
+The numbers below are a code-path estimate, not a live throughput benchmark. They count repository calls in `ChatService` and `ChatController`; they do not claim SQL duration, latency, or server capacity.
 
 ## Calls per idle client
 
@@ -17,12 +17,21 @@ Example: 20 clients waiting for 60 seconds, polling every 2 seconds:
 
 - Polling: `3 × 20 × 30 = 1,800` repository calls
 - SSE: `2 × 20 = 40` repository calls to establish the streams, then zero for idle heartbeats
-- Estimated idle repository-call reduction: `45×` for this scenario
+- Estimated idle repository-call reduction: `45×` in this scenario
 
-Polling also makes a new message wait until the next poll (up to the polling interval, averaging about half that interval when arrivals are evenly distributed). SSE sends the event after the message transaction commits, subject to network and server scheduling.
+Polling makes a new message wait until the next poll (up to the polling interval, averaging about half that interval for evenly timed arrivals). SSE sends the event after the message transaction commits, subject to network and server scheduling.
 
-## Reproduce with a real database
+## Run the HTTP load harness
 
-To measure actual SQL counts and latency for this deployment, use the same PostgreSQL instance, match data, JWTs, and 20 authenticated clients for each run. Run each scenario for 60 seconds: one run calls history every 2 seconds; the other opens an SSE stream per client and leaves it idle. Capture SQL counts and query timings with Hibernate statistics or a datasource proxy, and record API response/event latency. Repeat several runs and compare medians. Do not compare repository-call estimates with SQL timings as if they were the same measurement.
+The standard-library script in `benchmark/chat_polling_sse.py` records actual client-side request counts, HTTP statuses, response/connection latency percentiles, and SSE `message.created` events. Create a local credentials file with one line per client, formatted as `<access_token> <match_id>`. Each token must belong to an active match. Keep this file out of Git.
 
-The estimate assumes one application instance. SSE connections currently live in that instance's memory; a multi-instance deployment needs shared pub/sub for events to reach clients connected to a different instance.
+Run the two modes against the same test deployment and comparable client data:
+
+```powershell
+python benchmark/chat_polling_sse.py --base-url http://localhost:8080 --credentials-file benchmark/chat-clients.txt --mode polling --seconds 60 --poll-interval 2
+python benchmark/chat_polling_sse.py --base-url http://localhost:8080 --credentials-file benchmark/chat-clients.txt --mode sse --seconds 60
+```
+
+Use different accounts or a fresh application process for each run so per-user limits from the first run do not affect the second. While the SSE run is active, send test messages from a separate client to observe event delivery. The script measures client traffic and latency; use Hibernate statistics or a datasource proxy to measure actual SQL count and query time.
+
+The estimate assumes one application instance. SSE connections and rate-limit buckets currently live in that instance's memory; a multi-instance deployment needs shared pub/sub and shared rate-limit state.
