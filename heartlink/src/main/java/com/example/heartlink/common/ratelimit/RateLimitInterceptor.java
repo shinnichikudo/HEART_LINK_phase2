@@ -3,6 +3,8 @@ package com.example.heartlink.common.ratelimit;
 import com.example.heartlink.common.security.CurrentUser;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -15,14 +17,18 @@ import java.util.regex.Pattern;
 
 @Component
 public class RateLimitInterceptor implements HandlerInterceptor {
+    private static final Logger log = LoggerFactory.getLogger(RateLimitInterceptor.class);
     private static final Pattern CHAT_HISTORY_PATH = Pattern.compile("^/api/v1/matches/\\d+/messages$");
     private static final Pattern CHAT_STREAM_PATH = Pattern.compile("^/api/v1/matches/\\d+/messages/stream$");
 
     private final TokenBucketRateLimiter limiter;
+    private final RateLimitAbuseMonitor abuseMonitor;
     private final RateLimitProperties policies;
 
-    public RateLimitInterceptor(TokenBucketRateLimiter limiter, RateLimitProperties policies) {
+    public RateLimitInterceptor(TokenBucketRateLimiter limiter, RateLimitAbuseMonitor abuseMonitor,
+                                RateLimitProperties policies) {
         this.limiter = limiter;
+        this.abuseMonitor = abuseMonitor;
         this.policies = policies;
     }
 
@@ -41,6 +47,11 @@ public class RateLimitInterceptor implements HandlerInterceptor {
         var retryAfter = limiter.tryAcquire(userId, operation.name(), operation.policy());
         if (retryAfter.isEmpty()) {
             return true;
+        }
+        if (abuseMonitor.recordDenial(userId, operation.name())) {
+            log.warn("Repeated rate-limit denials may indicate automation: userId={} operation={} count={} windowSeconds={}",
+                    userId, operation.name(), RateLimitAbuseMonitor.SIGNAL_THRESHOLD,
+                    RateLimitAbuseMonitor.WINDOW.toSeconds());
         }
 
         writeRateLimitResponse(response, retryAfter.get());

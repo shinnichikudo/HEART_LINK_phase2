@@ -18,7 +18,9 @@ class RateLimitInterceptorTests {
     void setUp() {
         var policy = new RateLimitProperties.Policy(1, 1, Duration.ofMinutes(1));
         var policies = new RateLimitProperties(policy, policy, policy, policy, policy);
-        interceptor = new RateLimitInterceptor(new TokenBucketRateLimiter(Clock.systemUTC()), policies);
+        var clock = Clock.systemUTC();
+        interceptor = new RateLimitInterceptor(new TokenBucketRateLimiter(clock),
+                new RateLimitAbuseMonitor(clock), policies);
     }
 
     @Test
