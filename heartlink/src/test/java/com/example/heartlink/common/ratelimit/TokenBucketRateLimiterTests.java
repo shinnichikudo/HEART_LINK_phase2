@@ -26,6 +26,18 @@ class TokenBucketRateLimiterTests {
     }
 
     @Test
+    void neverAllowsMoreThanCapacityUnderConcurrentRequests() {
+        var limiter = new TokenBucketRateLimiter(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        var policy = new RateLimitProperties.Policy(10, 1, Duration.ofMinutes(1));
+
+        long allowed = java.util.stream.IntStream.range(0, 100).parallel()
+                .filter(ignored -> limiter.tryAcquire(1L, "swipe", policy).isEmpty())
+                .count();
+
+        assertThat(allowed).isEqualTo(10);
+    }
+
+    @Test
     void separatesBucketsByUserAndOperation() {
         var clock = new MutableClock(Instant.parse("2026-11-27T00:00:00Z"));
         var limiter = new TokenBucketRateLimiter(clock);

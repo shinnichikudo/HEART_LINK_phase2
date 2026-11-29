@@ -77,6 +77,23 @@ class Phase1ApiTests {
     private String auth(Long id) { return "Bearer " + jwt.issue(id); }
 
     @Test
+    void swipeRateLimitReturns429WithRetryAfterAfterTwentyRequests() throws Exception {
+        String body = "{\"target_id\":" + b + ",\"action\":\"pass\"}";
+        for (int attempt = 0; attempt < 20; attempt++) {
+            int expectedStatus = attempt == 0 ? 201 : 409;
+            mvc.perform(post("/api/v1/swipes").header("Authorization", auth(a))
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().is(expectedStatus));
+        }
+
+        mvc.perform(post("/api/v1/swipes").header("Authorization", auth(a))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists("Retry-After"))
+                .andExpect(jsonPath("$.error.code").value("RATE_LIMITED"));
+    }
+
+    @Test
     void chatPersistsBothSidesPaginatesAndClosesOnUnmatch() throws Exception {
         swipes.swipe(a, new SwipeRequest(b, "like"));
         Long matchId = swipes.swipe(b, new SwipeRequest(a, "like")).match().id();
