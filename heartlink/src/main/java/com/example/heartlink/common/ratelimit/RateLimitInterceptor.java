@@ -16,6 +16,7 @@ import java.util.regex.Pattern;
 @Component
 public class RateLimitInterceptor implements HandlerInterceptor {
     private static final Pattern CHAT_HISTORY_PATH = Pattern.compile("^/api/v1/matches/\\d+/messages$");
+    private static final Pattern CHAT_STREAM_PATH = Pattern.compile("^/api/v1/matches/\\d+/messages/stream$");
 
     private final TokenBucketRateLimiter limiter;
     private final RateLimitProperties policies;
@@ -54,6 +55,9 @@ public class RateLimitInterceptor implements HandlerInterceptor {
         }
         if ("GET".equals(method) && "/api/v1/recommendations".equals(path)) {
             return new Operation("recommendations", policies.recommendations());
+        }
+        if ("GET".equals(method) && CHAT_STREAM_PATH.matcher(path).matches()) {
+            return new Operation("chat-stream", policies.chatStream());
         }
         if (CHAT_HISTORY_PATH.matcher(path).matches()) {
             if ("POST".equals(method)) {

@@ -17,7 +17,7 @@ class RateLimitInterceptorTests {
     @BeforeEach
     void setUp() {
         var policy = new RateLimitProperties.Policy(1, 1, Duration.ofMinutes(1));
-        var policies = new RateLimitProperties(policy, policy, policy, policy);
+        var policies = new RateLimitProperties(policy, policy, policy, policy, policy);
         interceptor = new RateLimitInterceptor(new TokenBucketRateLimiter(Clock.systemUTC()), policies);
     }
 
@@ -32,6 +32,17 @@ class RateLimitInterceptorTests {
         assertThat(second.response().getHeader("Retry-After")).isEqualTo("60");
         assertThat(second.response().getContentAsString())
                 .contains("RATE_LIMITED", "Too many requests");
+    }
+
+    @Test
+    void limitsRepeatedChatStreamConnections() throws Exception {
+        var first = request(7L, "GET", "/api/v1/matches/42/messages/stream");
+        var second = request(7L, "GET", "/api/v1/matches/42/messages/stream");
+
+        assertThat(interceptor.preHandle(first.request(), first.response(), this)).isTrue();
+        assertThat(interceptor.preHandle(second.request(), second.response(), this)).isFalse();
+        assertThat(second.response().getStatus()).isEqualTo(429);
+        assertThat(second.response().getHeader("Retry-After")).isEqualTo("60");
     }
 
     @Test
