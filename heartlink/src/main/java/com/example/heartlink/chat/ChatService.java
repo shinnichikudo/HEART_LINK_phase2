@@ -4,6 +4,7 @@ import com.example.heartlink.chat.dto.*;
 import com.example.heartlink.common.error.ApiException;
 import com.example.heartlink.entity.*;
 import com.example.heartlink.repository.*;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -16,12 +17,14 @@ public class ChatService {
     private final MessageRepository messages;
     private final UserRepository users;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
 
-    public ChatService(MatchRepository matches, MessageRepository messages, UserRepository users, Clock clock) {
+    public ChatService(MatchRepository matches, MessageRepository messages, UserRepository users, Clock clock, ApplicationEventPublisher events) {
         this.matches = matches;
         this.messages = messages;
         this.users = users;
         this.clock = clock;
+        this.events = events;
     }
 
     @Transactional
@@ -36,25 +39,43 @@ public class ChatService {
         var sender = match.getUserA().getId().equals(userId) ? match.getUserA() : match.getUserB();
         var message = messages.saveAndFlush(Message.builder().match(match).sender(sender)
                 .content(request.content()).createdAt(clock.instant()).build());
-        return MessageResponse.from(message);
+        var response = MessageResponse.from(message);
+        var recipient = sender.getId().equals(match.getUserA().getId())
+                ? match.getUserB() : match.getUserA();
+        events.publishEvent(new MessageCreated(matchId, recipient.getId(), response));
+        return response;
     }
 
     @Transactional(readOnly = true)
-    public MessagePageResponse list(Long userId, Long matchId, int limit, Long before) {
-        if (limit < 1 || limit > 50 || (before != null && before < 1)) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Invalid limit or before cursor");
+    public void requireActiveMatchParticipant(Long userId, Long matchId) {
+        requireUser(userId);
+        requireParticipant(matches.findById(matchId).orElseThrow(this::notFound), userId);
+    }
+    @Transactional(readOnly = true)
+    public MessagePageResponse list(Long userId, Long matchId, int limit, Long before, Long after) {
+        if (limit < 1 || limit > 50 || (before != null && before < 1)
+                || (after != null && after < 1) || (before != null && after != null)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR",
+                    "Use a valid limit and either before or after cursor");
         }
         requireUser(userId);
         requireParticipant(matches.findById(matchId).orElseThrow(this::notFound), userId);
-        // Fetch one extra row to determine whether older messages remain without a count query.
         var page = PageRequest.of(0, limit + 1);
+
+        if (after != null) {
+            var rows = messages.findByMatchIdAndIdGreaterThanOrderByIdAsc(matchId, after, page);
+            var items = rows.stream().limit(limit).map(MessageResponse::from).toList();
+            Long nextAfter = rows.size() > limit ? items.getLast().id() : null;
+            return new MessagePageResponse(items, null, nextAfter);
+        }
+
+        // Fetch one extra row to determine whether older messages remain without a count query.
         var rows = before == null ? messages.findByMatchIdOrderByIdDesc(matchId, page)
                 : messages.findByMatchIdAndIdLessThanOrderByIdDesc(matchId, before, page);
         var items = rows.stream().limit(limit).map(MessageResponse::from).toList();
         Long nextBefore = rows.size() > limit ? items.getLast().id() : null;
-        return new MessagePageResponse(items, nextBefore);
+        return new MessagePageResponse(items, nextBefore, null);
     }
-
     private void requireParticipant(Match match, Long userId) {
         if (!match.getUserA().getId().equals(userId) && !match.getUserB().getId().equals(userId)) {
             throw new ApiException(HttpStatus.FORBIDDEN, "MATCH_FORBIDDEN", "Only match participants can access messages");
