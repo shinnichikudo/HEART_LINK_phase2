@@ -50,7 +50,14 @@ class JwtAuthFilterTests {
 
     @Test
     void authAndNonApiPathsArePublic() throws Exception {
-        for (String path : new String[] {"/api/v1/auth/login", "/swagger-ui/index.html", "/v3/api-docs"}) {
+        for (String path : new String[] {
+                "/api/v1/auth/login",
+                "/swagger-ui/index.html",
+                "/v3/api-docs",
+                "/actuator/health",
+                "/actuator/health/liveness",
+                "/actuator/health/readiness"
+        }) {
             var chain = new MockFilterChain();
             assertThat(run(new MockHttpServletRequest("POST", path), chain).getStatus()).isEqualTo(200);
             assertThat(chain.getRequest()).as(path).isNotNull();
