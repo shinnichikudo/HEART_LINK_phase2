@@ -6,6 +6,7 @@ import com.example.heartlink.entity.Swipe;
 import com.example.heartlink.entity.SwipeAction;
 import com.example.heartlink.entity.User;
 import com.example.heartlink.match.MatchService;
+import com.example.heartlink.recommendation.RecommendationCache;
 import com.example.heartlink.repository.SwipeRepository;
 import com.example.heartlink.repository.UserRepository;
 import com.example.heartlink.swipe.dto.SwipeRequest;
@@ -18,6 +19,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -31,18 +34,26 @@ public class SwipeService {
     private final MatchService matches;
     private final SwipeLockManager lockManager;
     private final SwipeLockMetrics lockMetrics;
+    private final RecommendationCache recommendationCache;
 
     @Value("${heartlink.swipe.lock-strategy:pair}")
     private String lockStrategy = "pair";
 
     @Autowired
     public SwipeService(UserRepository users, SwipeRepository swipes, MatchService matches,
-                        SwipeLockManager lockManager, SwipeLockMetrics lockMetrics) {
+                        SwipeLockManager lockManager, SwipeLockMetrics lockMetrics,
+                        RecommendationCache recommendationCache) {
         this.users = users;
         this.swipes = swipes;
         this.matches = matches;
         this.lockManager = lockManager;
         this.lockMetrics = lockMetrics;
+        this.recommendationCache = recommendationCache;
+    }
+
+    public SwipeService(UserRepository users, SwipeRepository swipes, MatchService matches,
+                        SwipeLockManager lockManager, SwipeLockMetrics lockMetrics) {
+        this(users, swipes, matches, lockManager, lockMetrics, new RecommendationCache());
     }
 
     public void setLockStrategy(String lockStrategy) {
@@ -146,7 +157,21 @@ public class SwipeService {
                 swipe.setResponseMatchId(match.getId());
             }
         }
+        invalidateRecommendationsAfterCommit(userId);
         return new SwipeResponse(swipe.getId(), matchInfo != null, matchInfo);
+    }
+
+    private void invalidateRecommendationsAfterCommit(Long userId) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            recommendationCache.invalidateUser(userId);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                recommendationCache.invalidateUser(userId);
+            }
+        });
     }
 
     private static String resolveIdempotencyKey(String bodyKey, String headerKey) {
