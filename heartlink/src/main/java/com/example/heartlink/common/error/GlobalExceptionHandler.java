@@ -15,9 +15,12 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ApiError> handleApiException(ApiException exception) {
-        return ResponseEntity.status(exception.getStatus())
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(ApiError.of(exception.getCode(), exception.getMessage()));
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(exception.getStatus())
+                .contentType(MediaType.APPLICATION_JSON);
+        if (exception.getRetryAfterSeconds() != null) {
+            response.header("Retry-After", exception.getRetryAfterSeconds().toString());
+        }
+        return response.body(ApiError.of(exception.getCode(), exception.getMessage()));
     }
 
     @ExceptionHandler({MethodArgumentNotValidException.class, HandlerMethodValidationException.class,

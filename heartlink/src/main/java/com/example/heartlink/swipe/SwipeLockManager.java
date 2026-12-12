@@ -2,6 +2,8 @@ package com.example.heartlink.swipe;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.TransactionRequiredException;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.Objects;
@@ -13,9 +15,20 @@ import java.util.Objects;
 @Component
 public class SwipeLockManager {
     private final EntityManager entityManager;
+    private final int lockTimeoutMs;
+
+    @Autowired
+    public SwipeLockManager(EntityManager entityManager,
+                            @Value("${heartlink.swipe.lock-timeout-ms:2000}") int lockTimeoutMs) {
+        if (lockTimeoutMs < 1) {
+            throw new IllegalArgumentException("heartlink.swipe.lock-timeout-ms must be at least 1");
+        }
+        this.entityManager = Objects.requireNonNull(entityManager, "entityManager");
+        this.lockTimeoutMs = lockTimeoutMs;
+    }
 
     public SwipeLockManager(EntityManager entityManager) {
-        this.entityManager = Objects.requireNonNull(entityManager, "entityManager");
+        this(entityManager, 2000);
     }
 
     /**
@@ -45,6 +58,9 @@ public class SwipeLockManager {
         if (!entityManager.isJoinedToTransaction()) {
             throw new TransactionRequiredException("Pair locks require an active database transaction");
         }
+        entityManager.createNativeQuery("SELECT set_config('lock_timeout', :timeout, true)")
+                .setParameter("timeout", lockTimeoutMs + "ms")
+                .getSingleResult();
         long key = pairKey(userId, targetId);
         entityManager.createNativeQuery("SELECT 1 FROM (SELECT pg_advisory_xact_lock(:key)) t")
                 .setParameter("key", key)

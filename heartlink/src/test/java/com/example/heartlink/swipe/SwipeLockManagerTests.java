@@ -29,10 +29,13 @@ class SwipeLockManagerTests {
         when(entityManager.isJoinedToTransaction()).thenReturn(true);
         Query query = mock(Query.class);
         when(entityManager.createNativeQuery(anyString())).thenReturn(query);
+        when(query.setParameter(eq("timeout"), eq("2000ms"))).thenReturn(query);
         when(query.setParameter(eq("key"), anyLong())).thenReturn(query);
         var failure = new PersistenceException("Lock acquisition failed");
-        when(query.getSingleResult()).thenThrow(failure);
+        when(query.getSingleResult()).thenReturn(1).thenThrow(failure);
 
         assertThatThrownBy(() -> locks.acquirePairLock(1L, 2L)).isSameAs(failure);
+        verify(entityManager).createNativeQuery("SELECT set_config('lock_timeout', :timeout, true)");
+        verify(query).setParameter("timeout", "2000ms");
     }
 }

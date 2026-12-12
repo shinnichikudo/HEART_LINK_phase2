@@ -17,9 +17,9 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/v1/swipes")
 @SecurityRequirement(name = "bearerAuth")
 public class SwipeController {
-    private final SwipeService service;
+    private final SwipeFacade service;
 
-    public SwipeController(SwipeService service) {
+    public SwipeController(SwipeFacade service) {
         this.service = service;
     }
 
@@ -31,7 +31,8 @@ public class SwipeController {
             @ApiResponse(responseCode = "400", description = "Dữ liệu không hợp lệ hoặc tự quẹt"),
             @ApiResponse(responseCode = "401", description = "Chưa xác thực"),
             @ApiResponse(responseCode = "404", description = "Hồ sơ đích không tồn tại"),
-            @ApiResponse(responseCode = "409", description = "ALREADY_SWIPED hoặc IDEMPOTENCY_KEY_REUSED")
+            @ApiResponse(responseCode = "409", description = "ALREADY_SWIPED hoặc IDEMPOTENCY_KEY_REUSED"),
+            @ApiResponse(responseCode = "503", description = "SWIPE_BUSY after retry exhaustion; includes Retry-After")
     })
     public SwipeResponse swipe(
             @Parameter(hidden = true) @RequestAttribute(CurrentUser.ID) Long userId,
