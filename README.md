@@ -182,3 +182,11 @@ Mục 5 cũng đã được triển khai theo hợp đồng retry ở phần API
 - Thiết kế database: [v1.1](heartlink/docs/Database-v1.1.pdf), [v1.0](heartlink/docs/Database-v1.0.pdf).
 - [Tài liệu đánh giá Phase 1 v1.0](heartlink/docs/Evaluation-Phase1-v1.0.pdf).
 - [Notebook benchmark trên Kaggle](heartlink/benchmark/heartlink_kaggle_bench.ipynb).
+
+## Retry khi Swipe tranh chấp khóa
+
+`POST /api/v1/swipes` thử lại tối đa 3 lần khi PostgreSQL báo deadlock (`40P01`), hết thời gian chờ khóa (`55P03`) hoặc serialization failure (`40001`). Mỗi lần thử chạy trong transaction mới; lần thử tiếp theo chỉ bắt đầu sau khi transaction trước đã rollback. Khoảng chờ dùng exponential backoff có jitter, bắt đầu ở 50 ms và tối đa 500 ms.
+
+`heartlink.swipe.lock-timeout-ms=2000` đặt `lock_timeout` riêng cho transaction hiện tại bằng PostgreSQL `set_config(..., true)`. Cấu hình retry gồm `heartlink.swipe.retry.max-attempts=3`, `heartlink.swipe.retry.base-backoff-ms=50` và `heartlink.swipe.retry.max-backoff-ms=500`.
+
+Không retry lỗi nghiệp vụ, unique violation (`23505`), lỗi không nhận diện hoặc lỗi kết nối (`08xxx`). Idempotency key vẫn là tùy chọn; khi mất kết nối, server không thể biết chắc transaction đã commit hay chưa. Khi hết lượt thử, API trả `503 SWIPE_BUSY` kèm `Retry-After`. Semaphore hiện tại giữ permit trong suốt request, bao gồm cả thời gian backoff.

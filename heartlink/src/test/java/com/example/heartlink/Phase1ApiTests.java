@@ -6,6 +6,8 @@ import com.example.heartlink.common.security.JwtService;
 import com.example.heartlink.entity.User;
 import com.example.heartlink.repository.UserRepository;
 import com.example.heartlink.swipe.SwipeService;
+import com.example.heartlink.swipe.SwipeFacade;
+import com.example.heartlink.swipe.SwipeLockManager;
 import com.example.heartlink.swipe.dto.SwipeRequest;
 import com.example.heartlink.swipe.dto.SwipeResponse;
 import org.junit.jupiter.api.BeforeEach;
@@ -28,6 +30,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.sql.SQLException;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -40,6 +43,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.datasource.username=postgres", "spring.datasource.password=test",
         "spring.jpa.hibernate.ddl-auto=create-drop",
         "heartlink.swipe.lock-strategy=pair",
+        "heartlink.swipe.lock-timeout-ms=100",
+        "heartlink.swipe.retry.max-attempts=3",
+        "heartlink.swipe.retry.base-backoff-ms=50",
+        "heartlink.swipe.retry.max-backoff-ms=100",
         "app.jwt.secret=phase1-test-secret-at-least-32-bytes-long"
 })
 class Phase1ApiTests {
@@ -48,12 +55,95 @@ class Phase1ApiTests {
     @Autowired JwtService jwt;
     @Autowired UserRepository users;
     @Autowired SwipeService swipes;
+    @Autowired SwipeFacade swipeFacade;
+    @Autowired SwipeLockManager swipeLocks;
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformTransactionManager transactions;
     MockMvc mvc;
     Long a;
     Long b;
     Long c;
+
+    @Test
+    void lockTimeoutIsTransactionLocalAndPostgresUses55P03() throws Exception {
+        String configuredTimeout = new TransactionTemplate(transactions).execute(status -> {
+            swipeLocks.acquirePairLock(a, b);
+            return jdbc.queryForObject("select current_setting('lock_timeout')", String.class);
+        });
+        assertThat(configuredTimeout).isEqualTo("100ms");
+        assertThat(jdbc.queryForObject("select current_setting('lock_timeout')", String.class))
+                .isNotEqualTo("100ms");
+
+        var locked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            var holder = pool.submit(() -> holdAdvisoryLock(a, b, locked, release));
+            assertThat(locked.await(5, TimeUnit.SECONDS)).isTrue();
+            Throwable failure = catchThrowable(() ->
+                    new TransactionTemplate(transactions).execute(status -> {
+                        swipeLocks.acquirePairLock(a, b);
+                        return null;
+                    }));
+            assertThat(sqlState(failure)).isEqualTo("55P03");
+            release.countDown();
+            holder.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void facadeRetriesAfterContentionThenIdempotentlyReplaysTheCommittedSwipe() throws Exception {
+        var locked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            var holder = pool.submit(() -> holdAdvisoryLock(a, b, locked, release));
+            assertThat(locked.await(5, TimeUnit.SECONDS)).isTrue();
+            CompletableFuture.delayedExecutor(150, TimeUnit.MILLISECONDS).execute(release::countDown);
+
+            var request = new SwipeRequest(b, "like", "retry-after-contention");
+            SwipeResponse first = swipeFacade.swipe(a, request, "retry-after-contention");
+            release.countDown();
+            holder.get(5, TimeUnit.SECONDS);
+            SwipeResponse replay = swipeFacade.swipe(a, request, "retry-after-contention");
+
+            assertThat(first.swipeId()).isPositive();
+            assertThat(replay).isEqualTo(first);
+            assertThat(count("swipes")).isEqualTo(1);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void exhaustedRetriesReturn503RollbackAndAllowTheSameKeyAfterUnlock() throws Exception {
+        var locked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            var holder = pool.submit(() -> holdAdvisoryLock(a, b, locked, release));
+            assertThat(locked.await(5, TimeUnit.SECONDS)).isTrue();
+
+            keyedSwipe(a, b, "like", "retry-after-unlock")
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(header().string("Retry-After", "1"))
+                    .andExpect(jsonPath("$.error.code").value("SWIPE_BUSY"));
+            assertThat(count("swipes")).isZero();
+
+            release.countDown();
+            holder.get(5, TimeUnit.SECONDS);
+            keyedSwipe(a, b, "like", "retry-after-unlock").andExpect(status().isCreated());
+            keyedSwipe(a, b, "like", "retry-after-unlock").andExpect(status().isCreated());
+            assertThat(count("swipes")).isEqualTo(1);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
 
     @BeforeEach
     void setUp() {
@@ -504,6 +594,29 @@ class Phase1ApiTests {
         return mvc.perform(post("/api/v1/swipes").header("Authorization", auth(user))
                 .header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"target_id\":" + target + ",\"action\":\"" + action + "\"}"));
+    }
+
+    private Void holdAdvisoryLock(Long first, Long second, CountDownLatch locked, CountDownLatch release) {
+        return new TransactionTemplate(transactions).execute(status -> {
+            swipeLocks.acquirePairLock(first, second);
+            locked.countDown();
+            try {
+                if (!release.await(10, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting to release advisory lock");
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(interrupted);
+            }
+            return null;
+        });
+    }
+
+    private static String sqlState(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sql) return sql.getSQLState();
+        }
+        return null;
     }
 
     private long count(String table) {

@@ -140,6 +140,10 @@ paths:
         key or a key added after the original request (409 ALREADY_SWIPED). Failed transactions do not
         reserve the key. The optional idempotency_key body field is equivalent to the header; if both
         are supplied they must match, otherwise the request returns 400 VALIDATION_ERROR.
+        PostgreSQL deadlocks (40P01), lock timeouts (55P03), and serialization failures (40001) are retried
+        in a fresh transaction up to three attempts with bounded jittered backoff (50 ms base, 500 ms cap;
+        lock timeout 2000 ms). Connection failures (08xxx), unique violations (23505), and business errors
+        are not retried.
       parameters:
         - in: header
           name: Idempotency-Key
@@ -184,7 +188,14 @@ paths:
               schema: { $ref: '#/components/schemas/ApiError' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '503':
-          description: SWIPE_CAPACITY_REACHED; retry after capacity becomes available
+          description: >-
+            SWIPE_BUSY when PostgreSQL reports repeated deadlock, lock timeout, or serialization failure.
+            The server retries up to three transactions before returning 503. SWIPE_CAPACITY_REACHED is
+            returned when the existing request semaphore is full.
+          headers:
+            Retry-After:
+              description: Seconds before retrying after SWIPE_BUSY; omitted for SWIPE_CAPACITY_REACHED
+              schema: { type: integer, minimum: 1 }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
