@@ -15,15 +15,22 @@ public class RecommendationCache {
             .maximumSize(10_000)
             .expireAfterWrite(Duration.ofSeconds(30))
             .build();
+    private final Cache<Long, Object> generations = Caffeine.newBuilder()
+            .maximumSize(10_000)
+            .expireAfterAccess(Duration.ofMinutes(1))
+            .build();
 
     public RecommendationResponse get(Long userId, int limit, Long cursor,
                                       Supplier<RecommendationResponse> loader) {
-        return pages.get(new Key(userId, limit, cursor), ignored -> loader.get());
+        Object generation = generations.get(userId, ignored -> new Object());
+        return pages.get(new Key(generation, limit, cursor), ignored -> loader.get());
     }
 
     public void invalidateUser(Long userId) {
-        pages.asMap().keySet().removeIf(key -> key.userId().equals(userId));
+        // A loader already in progress can only populate its old generation.
+        // A new identity is generated even after eviction, so old pages cannot become visible again.
+        generations.invalidate(userId);
     }
 
-    private record Key(Long userId, int limit, Long cursor) { }
+    private record Key(Object generation, int limit, Long cursor) { }
 }

@@ -464,8 +464,14 @@ class Phase1ApiTests {
     void concurrentReciprocalLikesCreateExactlyOneMatch() throws Exception {
         var gate = new CyclicBarrier(2);
         try (var pool = Executors.newFixedThreadPool(2)) {
-            var first = pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(a, new SwipeRequest(b, "like")); });
-            var second = pool.submit(() -> { gate.await(5, TimeUnit.SECONDS); return swipes.swipe(b, new SwipeRequest(a, "like")); });
+            var first = pool.submit(() -> {
+                gate.await(5, TimeUnit.SECONDS);
+                return swipeFacade.swipe(a, new SwipeRequest(b, "like"), null);
+            });
+            var second = pool.submit(() -> {
+                gate.await(5, TimeUnit.SECONDS);
+                return swipeFacade.swipe(b, new SwipeRequest(a, "like"), null);
+            });
             SwipeResponse x = first.get(15, TimeUnit.SECONDS);
             SwipeResponse y = second.get(15, TimeUnit.SECONDS);
             assertThat(x.matched() ^ y.matched()).isTrue();
