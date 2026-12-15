@@ -1,5 +1,6 @@
 package com.example.heartlink;
 
+import com.example.heartlink.auth.RefreshTokenCleanup;
 import com.example.heartlink.common.error.ApiException;
 import com.example.heartlink.common.security.JwtAuthFilter;
 import com.example.heartlink.common.security.JwtService;
@@ -25,6 +26,13 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.WebApplicationContext;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.HexFormat;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -47,6 +55,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "heartlink.swipe.retry.max-attempts=3",
         "heartlink.swipe.retry.base-backoff-ms=50",
         "heartlink.swipe.retry.max-backoff-ms=100",
+        "app.refresh-token-cleanup.cron=-",
+        "app.refresh-token-cleanup.batch-size=1",
         "app.jwt.secret=phase1-test-secret-at-least-32-bytes-long"
 })
 class Phase1ApiTests {
@@ -57,6 +67,7 @@ class Phase1ApiTests {
     @Autowired SwipeService swipes;
     @Autowired SwipeFacade swipeFacade;
     @Autowired SwipeLockManager swipeLocks;
+    @Autowired RefreshTokenCleanup tokenCleanup;
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformTransactionManager transactions;
     MockMvc mvc;
@@ -181,6 +192,115 @@ class Phase1ApiTests {
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().exists("Retry-After"))
                 .andExpect(jsonPath("$.error.code").value("RATE_LIMITED"));
+    }
+
+    @Test
+    void matchCursorOrdersEqualTimestampsAcrossBothSidesAndIgnoresNewerMatchesOnNextPage() throws Exception {
+        var time = OffsetDateTime.parse("2026-11-01T09:30:00.123456Z");
+        long older = insertMatch(a, b, "ACTIVE", time);
+        long newer = insertMatch(b, c, "ACTIVE", time);
+        insertMatch(b, user("cancelled"), "CANCELLED", time.plusDays(1));
+        insertMatch(a, c, "ACTIVE", time.plusDays(1));
+
+        String first = mvc.perform(get("/api/v1/matches/cursor").header("Authorization", auth(b)).param("limit", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(newer))
+                .andExpect(jsonPath("$.items[0].user.id").value(c.intValue()))
+                .andExpect(jsonPath("$.next_cursor").isString())
+                .andExpect(jsonPath("$.total").doesNotHaveJsonPath())
+                .andReturn().getResponse().getContentAsString();
+        String cursor = com.jayway.jsonpath.JsonPath.read(first, "$.next_cursor");
+
+        insertMatch(b, user("new"), "ACTIVE", time.plusDays(2));
+        mvc.perform(get("/api/v1/matches/cursor").header("Authorization", auth(b))
+                        .param("limit", "1").param("cursor", cursor).param("include_total", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(older))
+                .andExpect(jsonPath("$.items[0].user.id").value(a.intValue()))
+                .andExpect(jsonPath("$.next_cursor").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.total").value(3));
+
+        mvc.perform(get("/api/v1/matches").header("Authorization", auth(b)).param("limit", "1").param("offset", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].id").value(newer))
+                .andExpect(jsonPath("$.offset").value(1)).andExpect(jsonPath("$.total").value(3));
+        mvc.perform(get("/api/v1/matches/cursor").header("Authorization", auth(a)).param("cursor", cursor))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("INVALID_CURSOR"));
+    }
+
+    @Test
+    void matchCursorValidatesInputsAndReturnsAnEmptyPage() throws Exception {
+        String path = "/api/v1/matches/cursor";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).header("Authorization", auth(a)).param("cursor", "invalid!"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("INVALID_CURSOR"));
+        mvc.perform(get(path).header("Authorization", auth(a)).param("limit", "0"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(path).header("Authorization", auth(a))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isEmpty())
+                .andExpect(jsonPath("$.next_cursor").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    @Test
+    void cleanupDeletesOnlyOldTokensInBoundedBatchesAndActiveTokenStillRotatesOnce() throws Exception {
+        Instant now = Instant.now();
+        long expiredFirst = insertToken("expired-first", now.minus(9, ChronoUnit.DAYS), null);
+        long expiredSecond = insertToken("expired-second", now.minus(8, ChronoUnit.DAYS), null);
+        long revokedFirst = insertToken("revoked-first", now.plus(1, ChronoUnit.DAYS), now.minus(9, ChronoUnit.DAYS));
+        long revokedSecond = insertToken("revoked-second", now.plus(1, ChronoUnit.DAYS), now.minus(8, ChronoUnit.DAYS));
+        long recentlyExpired = insertToken("expired-recently", now.minus(1, ChronoUnit.DAYS), null);
+        long recentlyRevoked = insertToken("revoked-recently", now.plus(1, ChronoUnit.DAYS), now.minus(1, ChronoUnit.DAYS));
+        String active = "active-token";
+        long activeId = insertToken(active, now.plus(1, ChronoUnit.DAYS), null);
+
+        tokenCleanup.cleanUp();
+        assertThat(tokenIds()).containsExactlyInAnyOrder(expiredSecond, revokedSecond, recentlyExpired, recentlyRevoked, activeId);
+        assertThat(tokenIds()).doesNotContain(expiredFirst, revokedFirst);
+        tokenCleanup.cleanUp();
+        assertThat(tokenIds()).containsExactlyInAnyOrder(recentlyExpired, recentlyRevoked, activeId);
+
+        var refresh = post("/api/v1/auth/refresh").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"refresh_token\":\"" + active + "\"}");
+        mvc.perform(refresh).andExpect(status().isOk()).andExpect(jsonPath("$.refresh_token").isString());
+        mvc.perform(refresh).andExpect(status().isUnauthorized());
+        tokenCleanup.cleanUp();
+        assertThat(count("refresh_tokens")).isEqualTo(4);
+    }
+
+    @Test
+    void cleanupSkipsLockedTokenAndRetriesItOnTheNextRun() throws Exception {
+        Instant now = Instant.now();
+        long locked = insertToken("locked", now.minus(9, ChronoUnit.DAYS), null);
+        insertToken("unlocked", now.minus(8, ChronoUnit.DAYS), null);
+        new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            jdbc.queryForObject("select id from refresh_tokens where id = ? for update", Long.class, locked);
+            tokenCleanup.cleanUp();
+            assertThat(tokenIds()).containsExactly(locked);
+        });
+        tokenCleanup.cleanUp();
+        assertThat(tokenIds()).isEmpty();
+    }
+
+    private long insertMatch(Long first, Long second, String status, OffsetDateTime createdAt) {
+        return jdbc.queryForObject("""
+                insert into matches (user_a_id, user_b_id, status, created_at) values (?, ?, ?, ?) returning id
+                """, Long.class, first, second, status, createdAt);
+    }
+
+    private long insertToken(String token, Instant expiresAt, Instant revokedAt) throws Exception {
+        var hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(token.getBytes(StandardCharsets.UTF_8)));
+        return jdbc.queryForObject("""
+                insert into refresh_tokens (user_id, token_hash, created_at, expires_at, revoked_at)
+                values (?, ?, now(), ?, ?) returning id
+                """, Long.class, a, hash, expiresAt.atOffset(ZoneOffset.UTC),
+                revokedAt == null ? null : revokedAt.atOffset(ZoneOffset.UTC));
+    }
+
+    private java.util.List<Long> tokenIds() {
+        return jdbc.queryForList("select id from refresh_tokens", Long.class);
     }
 
     @Test

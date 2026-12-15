@@ -5,6 +5,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.Optional;
@@ -24,4 +26,26 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long
                and t.expiresAt > :now
             """)
     int revokeIfActive(@Param("tokenHash") String tokenHash, @Param("now") Instant now);
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Modifying
+    @Query(value = """
+            with batch as (
+                select id from refresh_tokens where expires_at <= :cutoff
+                order by expires_at, id limit :batchSize for update skip locked
+            )
+            delete from refresh_tokens t using batch where t.id = batch.id
+            """, nativeQuery = true)
+    int deleteExpiredBatch(@Param("cutoff") Instant cutoff, @Param("batchSize") int batchSize);
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Modifying
+    @Query(value = """
+            with batch as (
+                select id from refresh_tokens where revoked_at <= :cutoff
+                order by revoked_at, id limit :batchSize for update skip locked
+            )
+            delete from refresh_tokens t using batch where t.id = batch.id
+            """, nativeQuery = true)
+    int deleteRevokedBatch(@Param("cutoff") Instant cutoff, @Param("batchSize") int batchSize);
 }

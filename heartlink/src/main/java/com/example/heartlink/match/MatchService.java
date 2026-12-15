@@ -2,8 +2,10 @@ package com.example.heartlink.match;
 
 import com.example.heartlink.common.error.ApiException;
 import com.example.heartlink.entity.MatchStatus;
+import com.example.heartlink.match.dto.MatchCursorPageResponse;
 import com.example.heartlink.match.dto.MatchPageResponse;
 import com.example.heartlink.match.dto.MatchResponse;
+import com.example.heartlink.match.dto.MatchUserResponse;
 import com.example.heartlink.repository.MatchRepository;
 import com.example.heartlink.repository.UserRepository;
 import com.example.heartlink.entity.Match;
@@ -80,7 +82,28 @@ public class MatchService {
                 .setFirstResult((int) offset)
                 .setMaxResults(limit)
                 .getResultList();
-        long total = entityManager.createQuery("""
+        var items = matches.stream().map(match -> MatchResponse.from(match, userId)).toList();
+        return new MatchPageResponse(items, limit, offset, countActive(userId));
+    }
+
+    @Transactional(readOnly = true)
+    public MatchCursorPageResponse listActiveByCursor(Long userId, int limit, String cursor, boolean includeTotal) {
+        requireUser(userId);
+        var before = MatchCursor.decode(userId, cursor);
+        var rows = matchRepository.findActiveCursorPage(userId, before.createdAt(), before.id(), limit + 1);
+        var items = rows.stream().limit(limit).map(row -> new MatchResponse(
+                row.getId(), new MatchUserResponse(row.getOtherUserId(), row.getName(), row.getBio()),
+                MatchStatus.ACTIVE.name(), row.getCreatedAt())).toList();
+        String nextCursor = null;
+        if (rows.size() > limit) {
+            var last = items.getLast();
+            nextCursor = MatchCursor.encode(userId, last.createdAt(), last.id());
+        }
+        return new MatchCursorPageResponse(items, limit, nextCursor, includeTotal ? countActive(userId) : null);
+    }
+
+    private long countActive(Long userId) {
+        return entityManager.createQuery("""
                         select count(m) from Match m
                         where (m.userA.id = :userId or m.userB.id = :userId)
                           and m.status = :status
@@ -88,8 +111,6 @@ public class MatchService {
                 .setParameter("userId", userId)
                 .setParameter("status", MatchStatus.ACTIVE)
                 .getSingleResult();
-        var items = matches.stream().map(match -> MatchResponse.from(match, userId)).toList();
-        return new MatchPageResponse(items, limit, offset, total);
     }
 
     @Transactional

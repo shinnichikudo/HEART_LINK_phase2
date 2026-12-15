@@ -12,7 +12,11 @@ import java.time.Instant;
  */
 @Entity
 @Table(name = "refresh_tokens",
-        uniqueConstraints = @UniqueConstraint(name = "uq_refresh_token_hash", columnNames = "token_hash"))
+        uniqueConstraints = @UniqueConstraint(name = "uq_refresh_token_hash", columnNames = "token_hash"),
+        indexes = {
+                @Index(name = "idx_refresh_tokens_expires_id", columnList = "expires_at,id"),
+                @Index(name = "idx_refresh_tokens_revoked_id", columnList = "revoked_at,id")
+        })
 @Getter
 @Setter
 @NoArgsConstructor

@@ -1,6 +1,7 @@
 package com.example.heartlink.match;
 
 import com.example.heartlink.common.security.CurrentUser;
+import com.example.heartlink.match.dto.MatchCursorPageResponse;
 import com.example.heartlink.match.dto.MatchPageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -49,6 +50,22 @@ public class MatchController {
             @Parameter(description = "Số bản ghi bỏ qua (mặc định 0)")
             @RequestParam(defaultValue = "0") @Min(0) long offset) {
         return matchService.listActive(userId, limit, offset);
+    }
+
+    @GetMapping("/cursor")
+    @Operation(summary = "Danh sách match theo cursor",
+            description = "Bỏ cursor ở trang đầu, dùng next_cursor cho trang sau. Chỉ đếm tổng khi include_total=true.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Danh sách match theo cursor"),
+            @ApiResponse(responseCode = "400", description = "Tham số phân trang không hợp lệ", content = @Content),
+            @ApiResponse(responseCode = "401", description = "Thiếu hoặc token không hợp lệ", content = @Content)
+    })
+    public MatchCursorPageResponse listByCursor(
+            @Parameter(hidden = true) @RequestAttribute(CurrentUser.ID) Long userId,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(50) int limit,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(name = "include_total", defaultValue = "false") boolean includeTotal) {
+        return matchService.listActiveByCursor(userId, limit, cursor, includeTotal);
     }
 
     @DeleteMapping("/{id}")

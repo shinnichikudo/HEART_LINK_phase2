@@ -166,11 +166,22 @@ Phase 2 tập trung giảm chi phí đọc, ghi và chờ khóa trong PostgreSQL
 | **4. Polling chat tạo nhiều lượt đọc lúc không có tin mới.** | Client mở `GET /api/v1/matches/{matchId}/messages/stream` để nhận `message.created` sau khi tin nhắn commit. Sau khi kết nối lại, dùng `GET /api/v1/matches/{matchId}/messages?after={lastSeenMessageId}` để lấy tin bị lỡ và khử trùng theo ID. Luồng SSE có heartbeat và lưu kết nối theo từng instance. |
 | **5. Mất phản hồi khiến client chưa biết kết quả swipe.** | Client gửi `Idempotency-Key` ngay từ lần đầu. Cùng tài khoản, key, `target_id` và `action` thì API trả lại kết quả `201` gốc. Dùng cùng key với nội dung khác trả `409 IDEMPOTENCY_KEY_REUSED`. |
 | **6. Tài khoản có token hợp lệ vẫn có thể gửi request quá dồn dập.** | Token bucket giới hạn theo tài khoản và thao tác trên mỗi instance. Swipe, Recommendation, gửi tin, đọc lịch sử chat và mở SSE có quota riêng. Vượt quota trả `429 RATE_LIMITED` kèm `Retry-After`. Giới hạn và cách cấu hình được mô tả trong tài liệu rate limit bên dưới. |
+| **7. Danh sách match dùng `OFFSET` và đếm tổng ở mỗi trang.** | `GET /api/v1/matches/cursor?limit=20` lấy trang đầu theo `created_at` và ID giảm dần. Truyền `next_cursor` vào `cursor` để tải tiếp. `next_cursor: null` báo hết trang. API chỉ tính `total` khi gửi `include_total=true`. Truy vấn lấy tối đa `limit + 1` dòng từ mỗi phía của cặp rồi gộp theo thứ tự chung. Client đang dùng `GET /api/v1/matches` tiếp tục phân trang bằng `offset`. |
+| **8. Refresh token hết hạn hoặc đã thu hồi tích tụ trong database.** | Tác vụ chạy mỗi phút theo UTC và xóa tối đa 500 token hết hạn cùng 500 token đã thu hồi từ ít nhất 7 ngày trước. Mỗi nhóm chạy trong transaction riêng. Dòng đang bị khóa được xét lại ở lượt sau. |
+
+Có thể điều chỉnh tác vụ dọn token trong `application.properties`.
+
+```properties
+app.refresh-token-cleanup.retention-days=7
+app.refresh-token-cleanup.batch-size=500
+app.refresh-token-cleanup.cron=0 * * * * *
+```
+
+Đặt `app.refresh-token-cleanup.cron=-` để tắt lịch. Khi nâng cấp database, hai index cũ trên `matches` có thể vẫn tồn tại sau `ddl-auto=update`. Có thể gỡ chúng qua migration sau khi xác nhận hai index mới đã được tạo.
 
 ### 6.2. Đề xuất tiếp theo
 
-7. **Tách phần ghi thông báo khỏi transaction swipe.** Hiện tại, swipe, match và hai dòng thông báo được lưu cùng transaction. SSE gửi thông báo sau khi commit. Có thể dùng transactional outbox để giao việc ghi thông báo cho tác vụ nền và bảo đảm tác vụ có thể được xử lý lại khi lỗi. Cần đo thời gian giữ khóa và độ trễ nhận thông báo trước và sau thay đổi.
-8. **Tối ưu danh sách match.** `GET /api/v1/matches` hiện dùng `OFFSET` và đếm tổng số match đang hoạt động của tài khoản. Có thể bổ sung cursor theo `created_at` và ID, chỉ đếm khi client yêu cầu, rồi đo `UNION ALL` trên hai nhánh user bằng `EXPLAIN (ANALYZE, BUFFERS)`.
+- **Tách phần ghi thông báo khỏi transaction swipe.** Hiện tại, swipe, match và hai dòng thông báo được lưu cùng transaction. SSE gửi thông báo sau khi commit. Có thể dùng transactional outbox để giao việc ghi thông báo cho tác vụ nền và bảo đảm tác vụ có thể được xử lý lại khi lỗi. Cần đo thời gian giữ khóa và độ trễ nhận thông báo trước và sau thay đổi.
 
 ### 6.3. Cải tiến design pattern
 
