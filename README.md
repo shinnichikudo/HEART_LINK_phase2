@@ -179,11 +179,7 @@ app.refresh-token-cleanup.cron=0 * * * * *
 
 Đặt `app.refresh-token-cleanup.cron=-` để tắt lịch. Khi nâng cấp database, hai index cũ trên `matches` có thể vẫn tồn tại sau `ddl-auto=update`. Có thể gỡ chúng qua migration sau khi xác nhận hai index mới đã được tạo.
 
-### 6.2. Đề xuất tiếp theo
-
-- **Tách phần ghi thông báo khỏi transaction swipe.** Hiện tại, swipe, match và hai dòng thông báo được lưu cùng transaction. SSE gửi thông báo sau khi commit. Có thể dùng transactional outbox để giao việc ghi thông báo cho tác vụ nền và bảo đảm tác vụ có thể được xử lý lại khi lỗi. Cần đo thời gian giữ khóa và độ trễ nhận thông báo trước và sau thay đổi.
-
-### 6.3. Cải tiến design pattern
+### 6.2. Cải tiến design pattern
 
 **Health Endpoint Monitoring Pattern.** Spring Boot Actuator cung cấp `/actuator/health/liveness` và `/actuator/health/readiness` trên cổng quản trị mặc định `8081`. Liveness kiểm tra trạng thái tiến trình, readiness kiểm tra trạng thái sẵn sàng và kết nối database. Docker Compose dùng readiness làm healthcheck cho app. Ứng dụng bật graceful shutdown và đóng các luồng SSE khi nhận sự kiện đóng ứng dụng.
 
@@ -204,3 +200,24 @@ Chế độ khóa theo cặp áp dụng `heartlink.swipe.lock-timeout-ms=2000` c
 - [Tài liệu đánh giá Phase 1 v1.0](heartlink/docs/Evaluation-Phase1-v1.0.pdf).
 - [Notebook benchmark trên Kaggle](heartlink/benchmark/heartlink_kaggle_bench.ipynb).
 - [Hướng dẫn chat và SSE](heartlink/docs/chat.md), [so sánh polling với SSE](heartlink/docs/chat-performance.md) và [cấu hình rate limit](heartlink/docs/rate-limits.md).
+
+### 7.1. Tái lập kết quả trên Kaggle
+
+Nhập file `heartlink_kaggle_bench.ipynb` vào Kaggle, bật Internet và dùng CPU. Đặt `BENCHMARK_PHASE = 1` để chạy commit Phase 1 `6703b4f` hoặc `BENCHMARK_PHASE = 2` để chạy commit Phase 2 `04608bd` dùng cho minh chứng S8/S9. Chạy mỗi phase trong một phiên Kaggle riêng để giữ kết quả theo đúng phiên bản.
+
+| Mục báo cáo Phase 2 | Cải tiến trong mục 6.1 | Nguồn kiểm thử |
+|---|---|---|
+| 1.1. Idempotency Key | 5 | Kiểm thử replay và xung đột key trong [Phase1ApiTests](heartlink/src/test/java/com/example/heartlink/Phase1ApiTests.java). |
+| 1.2. Recommendation | 2 | **S1**. So sánh hai truy vấn SQL có và không có điều kiện cursor. Đọc số đo HTTP cùng `err_pct`. Phase 1 chỉ đo HTTP ở chế độ baseline. |
+| 1.3. Chat SSE | 4 | [Trình đo polling và SSE](heartlink/benchmark/chat_polling_sse.py). S7 trong notebook đo tải chat và polling. |
+| 1.4. Giới hạn tần suất | 6 | [Cấu hình rate limit](heartlink/docs/rate-limits.md) và [kiểm thử mã 429, Retry-After](heartlink/src/test/java/com/example/heartlink/common/ratelimit/RateLimitInterceptorTests.java). |
+| 2.1. Khóa swipe theo cặp | 1 | **S4**. Đo độ trễ, RPS và số tiến trình đang chờ khóa trên tải uniform và Zipf. |
+| 2.2. Giới hạn swipe đồng thời | 3 | **S2**. `err_pct` là tỷ lệ request không thành công. File raw giữ HTTP status để kiểm tra số phản hồi 503. |
+| 2.3. Phân trang danh sách match | 7 | **S8**. Đo SQL phân trang bằng OFFSET, cursor và câu COUNT riêng. |
+| 2.4. Dọn refresh token | 8 | **S9**. Đếm số token bị xóa và còn lại sau từng lượt SQL với giới hạn 500 token mỗi nhóm. |
+
+Hai design pattern trong mục 3 của báo cáo có thể đối chiếu qua [readiness healthcheck trong Docker Compose](heartlink/docker-compose.yml) và [kiểm thử HTTP khi hết lượt retry](heartlink/src/test/java/com/example/heartlink/Phase1ApiTests.java).
+
+Để chỉ lấy minh chứng cho **mục 2.3 và 2.4**, đặt `BENCHMARK_PHASE = 2` rồi chạy **Cấu hình → Cài môi trường → Build và khởi động → Chuẩn bị S8/S9 → S8 → S9**. S8 và S9 dùng dữ liệu giả lập trong bảng tạm PostgreSQL.
+
+Trong **Output → results → match-cursor-refresh-cleanup**, tải `figure-2-3-match-cursor.png` và `figure-2-4-refresh-cleanup.png`. Mỗi kịch bản có CSV, SQL, log PostgreSQL và JSON ghi commit, thời điểm chạy, phiên bản database và SHA-256 của SQL/CSV.
